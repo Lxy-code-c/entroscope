@@ -1,0 +1,159 @@
+package main
+
+import (
+	"io"
+	"math"
+)
+
+// Chunk 是一段连续字节的统计结果。Offset 是这段数据在原文件里的起始偏移。
+type Chunk struct {
+	Offset  int64
+	Length  int
+	Entropy float64 // 0..8，每字节平均信息量
+	// Ratio 是归一化熵：Entropy 除以该长度下的理论上限 log2(min(256,Length))。
+	// 小文件块只有几十字节时理论上限远低于 8，不归一化就会把随机数据画成"有序"。
+	Ratio float64 // 0..1
+}
+
+// maxEntropy 返回长度 n 的块理论上能达到的最大每字节熵。
+func maxEntropy(n int) float64 {
+	if n <= 0 {
+		return 0
+	}
+	limit := n
+	if limit > 256 {
+		limit = 256
+	}
+	return math.Log2(float64(limit))
+}
+
+// Analyze 把 r 按 chunkSize 切开，逐块算香农熵。
+// 最后一块可能不足 chunkSize，长度按实际字节数记录——不能按 0 补齐，
+// 否则文件尾部会被误判成"有序数据"。
+func Analyze(r io.Reader, chunkSize int) ([]Chunk, error) {
+	if chunkSize <= 0 {
+		chunkSize = 4096
+	}
+	var out []Chunk
+	buf := make([]byte, chunkSize)
+	var off int64
+	for {
+		n, err := io.ReadFull(r, buf)
+		if n > 0 {
+			h := Shannon(buf[:n])
+			ratio := 0.0
+			if m := maxEntropy(n); m > 0 {
+				ratio = h / m
+			}
+			out = append(out, Chunk{
+				Offset:  off,
+				Length:  n,
+				Entropy: h,
+				Ratio:   ratio,
+			})
+			off += int64(n)
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+}
+
+// Shannon 返回 buf 的每字节香农熵（0..8）。
+// 全相同字节 = 0；完全随机 = 接近 8。
+func Shannon(buf []byte) float64 {
+	if len(buf) == 0 {
+		return 0
+	}
+	var freq [256]int
+	for _, b := range buf {
+		freq[b]++
+	}
+	n := float64(len(buf))
+	var h float64
+	for _, c := range freq {
+		if c == 0 {
+			continue
+		}
+		p := float64(c) / n
+		h -= p * math.Log2(p)
+	}
+	return h
+}
+
+// Region 是一段"高熵"区间，用来回答"文件里哪一段不像正常数据"。
+type Region struct {
+	Start  int64
+	End    int64
+	Chunks int
+	// PeakRatio 是区间内最高的一块归一化熵（0..1）。
+	PeakRatio float64
+}
+
+// HighEntropyRegions 把归一化熵 >= threshold/8 的相邻块合并成区间。
+// 阈值对外仍用 bits 表达（7.2 就是"接近 8"），对内换算成比例，
+// 这样几十字节的小块和大块用的是同一把尺子。
+func HighEntropyRegions(chunks []Chunk, threshold float64) []Region {
+	var out []Region
+	var cur *Region
+	limit := threshold / 8
+	for _, c := range chunks {
+		if c.Ratio >= limit {
+			if cur == nil {
+				cur = &Region{Start: c.Offset, End: c.Offset + int64(c.Length), Chunks: 1, PeakRatio: c.Ratio}
+			} else {
+				cur.End = c.Offset + int64(c.Length)
+				cur.Chunks++
+				if c.Ratio > cur.PeakRatio {
+					cur.PeakRatio = c.Ratio
+				}
+			}
+			continue
+		}
+		if cur != nil {
+			out = append(out, *cur)
+			cur = nil
+		}
+	}
+	if cur != nil {
+		out = append(out, *cur)
+	}
+	return out
+}
+
+// Stats 是整体摘要。
+type Stats struct {
+	Bytes       int64
+	Chunks      int
+	MeanEntropy float64
+	HighBytes   int64
+}
+
+func Summarize(chunks []Chunk, threshold float64) Stats {
+	var st Stats
+	if len(chunks) == 0 {
+		return st
+	}
+	var sum float64
+	for _, c := range chunks {
+		sum += c.Entropy
+		st.Chunks++
+		st.Bytes += int64(c.Length)
+		if c.Ratio >= threshold/8 {
+			st.HighBytes += int64(c.Length)
+		}
+	}
+	st.MeanEntropy = sum / float64(len(chunks))
+	return st
+}
+
+// HighRatio 返回高熵字节占比（0..1）。
+func (s Stats) HighRatio() float64 {
+	if s.Bytes == 0 {
+		return 0
+	}
+	return float64(s.HighBytes) / float64(s.Bytes)
+}
