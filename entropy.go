@@ -15,6 +15,13 @@ type Chunk struct {
 	Ratio float64 // 0..1
 }
 
+// MinJudgeBytes 是判定"高熵"所需的最小块长度。实测 64 B 是可行的下限：
+// 64 B 的随机块 Ratio 约 0.95 以上、同长度文本块约 0.7，分得开。
+// 再往下（3~16 B 的块）理论上限 log2(n) 太低，一段普通文本只要每格字符不重复
+// 就能顶到上限、被判成"压缩/加密"——这种结论是假的，所以不参与判定，
+// 单独累计成 UndecidedBytes，并在输出里注明。
+const MinJudgeBytes = 64
+
 // maxEntropy 返回长度 n 的块理论上能达到的最大每字节熵。
 func maxEntropy(n int) float64 {
 	if n <= 0 {
@@ -101,6 +108,14 @@ func HighEntropyRegions(chunks []Chunk, threshold float64) []Region {
 	var cur *Region
 	limit := threshold / 8
 	for _, c := range chunks {
+		if c.Length < MinJudgeBytes {
+			// 样本太小，Ratio 被长度上限抬高，不能据此判断
+			if cur != nil {
+				out = append(out, *cur)
+				cur = nil
+			}
+			continue
+		}
 		if c.Ratio >= limit {
 			if cur == nil {
 				cur = &Region{Start: c.Offset, End: c.Offset + int64(c.Length), Chunks: 1, PeakRatio: c.Ratio}
@@ -130,6 +145,8 @@ type Stats struct {
 	Chunks      int
 	MeanEntropy float64
 	HighBytes   int64
+	// UndecidedBytes 是样本过小（< MinJudgeBytes）、未参与高熵判定的字节数
+	UndecidedBytes int64
 }
 
 func Summarize(chunks []Chunk, threshold float64) Stats {
@@ -142,6 +159,10 @@ func Summarize(chunks []Chunk, threshold float64) Stats {
 		sum += c.Entropy
 		st.Chunks++
 		st.Bytes += int64(c.Length)
+		if c.Length < MinJudgeBytes {
+			st.UndecidedBytes += int64(c.Length)
+			continue
+		}
 		if c.Ratio >= threshold/8 {
 			st.HighBytes += int64(c.Length)
 		}
@@ -150,10 +171,12 @@ func Summarize(chunks []Chunk, threshold float64) Stats {
 	return st
 }
 
-// HighRatio 返回高熵字节占比（0..1）。
+// HighRatio 返回高熵字节占"已判定字节"的比例（0..1）。
+// 分母排除样本过小的块：不然一个 55 字节的文本文件会算出 80% 以上的"高熵"。
 func (s Stats) HighRatio() float64 {
-	if s.Bytes == 0 {
+	judged := s.Bytes - s.UndecidedBytes
+	if judged <= 0 {
 		return 0
 	}
-	return float64(s.HighBytes) / float64(s.Bytes)
+	return float64(s.HighBytes) / float64(judged)
 }

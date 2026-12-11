@@ -58,6 +58,7 @@ type jsonReport struct {
 	Threshold float64      `json:"threshold"`
 	Mean      float64      `json:"mean_entropy"`
 	HighRatio float64      `json:"high_entropy_ratio"`
+	Undecided int64        `json:"undecided_bytes"`
 	Chunks    []jsonChunk  `json:"chunks"`
 	Regions   []jsonRegion `json:"regions"`
 	Error     string       `json:"error,omitempty"`
@@ -202,6 +203,7 @@ func analyzeFile(path string, chunkSize int, threshold float64) (jsonReport, []C
 		Threshold: threshold,
 		Mean:      st.MeanEntropy,
 		HighRatio: st.HighRatio(),
+		Undecided: st.UndecidedBytes,
 	}
 	for _, c := range chunks {
 		rep.Chunks = append(rep.Chunks, jsonChunk{Offset: c.Offset, Length: c.Length, Entropy: c.Entropy, Ratio: c.Ratio})

@@ -117,6 +117,11 @@ func Render(w io.Writer, name string, container string, chunks []Chunk, opts Opt
 	fmt.Fprintf(w, "%s\n", legend)
 	fmt.Fprintf(w, "  平均熵 %.2f bits/byte · 高熵占比 %.1f%% · %d 块\n",
 		st.MeanEntropy, st.HighRatio()*100, st.Chunks)
+	if st.UndecidedBytes > 0 {
+		// 说清口径：这部分样本太小，高熵占比的分母里不含它们
+		fmt.Fprintf(w, "  其中 %s 样本过小（每块 < %d B），未参与高熵判定\n",
+			humanBytes(st.UndecidedBytes), MinJudgeBytes)
+	}
 
 	regions := HighEntropyRegions(chunks, opts.Threshold)
 	if len(regions) == 0 {
