@@ -197,3 +197,14 @@ func itoaInt(n int) string {
 	}
 	return string(b)
 }
+
+// 宽度也要有上限：每个字符都拼进输出，--width 2 亿实测直接 OOM。
+func TestWidthGuard(t *testing.T) {
+	p := writeTemp(t, "w.bin", make([]byte, 4096))
+	if code, _, stderr := runCLI(t, "--width", "200000000", p); code != 2 {
+		t.Fatalf("超宽应以用法错误退出，得到 %d（%s）", code, stderr)
+	}
+	if code, _, _ := runCLI(t, "--width", "4096", p); code != 0 {
+		t.Fatal("上限值本身应当可用")
+	}
+}

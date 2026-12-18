@@ -31,6 +31,9 @@ const (
 	MaxChunkSize = 64 << 20
 	// MaxChunks 块数上限 200 万（约 80 MB 结构体开销），超过就要求放大 chunk
 	MaxChunks = 2_000_000
+	// MaxWidth 条码宽度上限：每个字符都要拼进字符串，--width 2 亿实测直接 OOM，
+	// 而 4096 字符早就超出任何终端/文件的实际用途了
+	MaxWidth = 4096
 )
 
 // SuggestChunk 给"块数超限"的情况算一个够用的 chunk：至少 1 字节。

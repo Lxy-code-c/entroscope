@@ -111,6 +111,10 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "entroscope: --width 至少 8")
 		return 2
 	}
+	if *width > MaxWidth {
+		fmt.Fprintf(stderr, "entroscope: --width 最大 %d（条码每个字符都要拼进输出，再宽没有意义）\n", MaxWidth)
+		return 2
+	}
 
 	opts := Options{Width: *width, Threshold: *threshold, TopN: *top, Color: !*noColor}
 	color := !*noColor && isTerminal(os.Stdout)
