@@ -1,5 +1,5 @@
 BIN := entroscope
-VER := 1.0.1
+VER := 1.0.2
 
 .PHONY: all test race vet build release clean
 
