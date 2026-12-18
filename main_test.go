@@ -136,3 +136,64 @@ func TestCLIContainerDetection(t *testing.T) {
 		t.Fatalf("应在标题行标出容器格式：%s", out)
 	}
 }
+
+// 块数上限：`--chunk 1` 在大文件上会按块数吃内存（每块一个结构体 + 块缓冲），
+// 实测 50 MB + --chunk 1 直接 fatal OOM。现在必须在分析前就拒绝，并给出可用建议值。
+func TestChunkCountGuard(t *testing.T) {
+	// 4 MB 全零文件，--chunk 1 会算出 400 万块
+	p := writeTemp(t, "big.bin", make([]byte, 4<<20))
+	code, _, stderr := runCLI(t, "--chunk", "1", p)
+	if code == 0 {
+		t.Fatal("块数超限应当失败，而不是硬跑")
+	}
+	if !strings.Contains(stderr, "超过上限") || !strings.Contains(stderr, "把 --chunk 调到") {
+		t.Fatalf("报错要说明原因和建议值，实际：%s", stderr)
+	}
+	// 建议值必须真的能用：照它改完要成功
+	suggest := SuggestChunk(4 << 20)
+	if suggest <= 1 {
+		t.Fatalf("建议值不合理：%d", suggest)
+	}
+	if code, _, stderr := runCLI(t, "--chunk", itoaInt(suggest), p); code != 0 {
+		t.Fatalf("按建议值 %d 仍失败：%s", suggest, stderr)
+	}
+}
+
+// 单块上限：超过 64 MiB 的 chunk 只会白吃内存，直接拒。
+func TestChunkSizeGuard(t *testing.T) {
+	p := writeTemp(t, "small.bin", []byte("hello"))
+	code, _, stderr := runCLI(t, "--chunk", "100000000", p)
+	if code != 2 {
+		t.Fatalf("超上限的 --chunk 应以用法错误退出，得到 %d", code)
+	}
+	if !strings.Contains(stderr, "64 MiB") {
+		t.Fatalf("报错要写清上限，实际：%s", stderr)
+	}
+	if _, err := Analyze(bytes.NewReader(make([]byte, 16)), MaxChunkSize+1); err == nil {
+		t.Fatal("Analyze 也要挡住超限块长，避免绕过 CLI 直接调用")
+	}
+}
+
+// 图例不能写成结论：无颜色输出（重定向/脚本）里也要说明"怎么读"，而不是一句"有序"。
+func TestLegendIsNotAVerdict(t *testing.T) {
+	p := writeTemp(t, "rand.bin", bytes.Repeat([]byte{0x00, 0x5a, 0xa5, 0xff}, 4096))
+	_, out, _ := runCLI(t, "--chunk", "1024", p)
+	if strings.Contains(out, "· 有序（文本/代码/零填充）") {
+		t.Fatal("无颜色输出仍把图例写成结论式的一句话")
+	}
+	if !strings.Contains(out, "图例") {
+		t.Fatalf("缺少图例说明：%s", out)
+	}
+}
+
+func itoaInt(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}

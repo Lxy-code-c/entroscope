@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"math"
 )
@@ -22,6 +23,28 @@ type Chunk struct {
 // 单独累计成 UndecidedBytes，并在输出里注明。
 const MinJudgeBytes = 64
 
+// 上限常量：Analyze 会按 chunkSize 分配缓冲、每块 append 一个 Chunk（约 40 B）。
+// 不做限制的话 `--chunk 1 big.bin` 会在 50 MB 文件上要 2 GB 内存、直接 OOM 退出
+// （实测：50 MB + --chunk 1、内存上限 900 MB，fatal error: out of memory）。
+const (
+	// MaxChunkSize 单块上限 64 MiB：再大也只是拿内存换分辨率，没有意义
+	MaxChunkSize = 64 << 20
+	// MaxChunks 块数上限 200 万（约 80 MB 结构体开销），超过就要求放大 chunk
+	MaxChunks = 2_000_000
+)
+
+// SuggestChunk 给"块数超限"的情况算一个够用的 chunk：至少 1 字节。
+func SuggestChunk(size int64) int {
+	if size <= 0 {
+		return 4096
+	}
+	s := int((size + MaxChunks - 1) / MaxChunks)
+	if s < 1 {
+		s = 1
+	}
+	return s
+}
+
 // maxEntropy 返回长度 n 的块理论上能达到的最大每字节熵。
 func maxEntropy(n int) float64 {
 	if n <= 0 {
@@ -40,6 +63,9 @@ func maxEntropy(n int) float64 {
 func Analyze(r io.Reader, chunkSize int) ([]Chunk, error) {
 	if chunkSize <= 0 {
 		chunkSize = 4096
+	}
+	if chunkSize > MaxChunkSize {
+		return nil, fmt.Errorf("块长 %d 超过上限 %d", chunkSize, MaxChunkSize)
 	}
 	var out []Chunk
 	buf := make([]byte, chunkSize)

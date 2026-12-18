@@ -110,7 +110,9 @@ func Render(w io.Writer, name string, container string, chunks []Chunk, opts Opt
 	fmt.Fprintf(w, "%s  %s\n", title, humanBytes(st.Bytes))
 	fmt.Fprintf(w, "%s\n", Barcode(chunks, opts.Width, ansiColor))
 
-	legend := "  · 有序（文本/代码/零填充）"
+	// 图例是"怎么读这条码"的说明，不是结论。无颜色时原来只写「有序（文本/代码/零填充）」，
+	// 重定向到文件或脚本里调用时，一条全随机数据的报告也会顶着一行"有序"，很容易被读成判定。
+	legend := "  · 图例（由疏到密）：· 有序  ░ 偏有序  ▒ 较密  █ 压缩/加密"
 	if ansiColor {
 		legend = "  \x1b[38;5;17m█\x1b[0m 有序  \x1b[38;5;39m█\x1b[0m 混合  \x1b[38;5;46m█\x1b[0m 较密  \x1b[38;5;208m█\x1b[0m 压缩/加密"
 	}

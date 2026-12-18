@@ -98,6 +98,11 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "entroscope: --chunk 必须大于 0")
 		return 2
 	}
+	if *chunk > MaxChunkSize {
+		fmt.Fprintf(stderr, "entroscope: --chunk 最大 %d（%d MiB），给 %d 只会白吃内存\n",
+			MaxChunkSize, MaxChunkSize>>20, *chunk)
+		return 2
+	}
 	if *threshold <= 0 || *threshold > 8 {
 		fmt.Fprintln(stderr, "entroscope: --threshold 应在 (0, 8] 之间")
 		return 2
@@ -187,6 +192,13 @@ func analyzeFile(path string, chunkSize int, threshold float64) (jsonReport, []C
 	container := Detect(head[:n])
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return rep, nil, err
+	}
+
+	// 块数是内存的主要开销（每块一个 Chunk 结构体 + 块缓冲）：
+	// 先按文件大小估上界，超了直接报错，别等到 OOM 才死（50 MB + --chunk 1 实测直接 fatal）。
+	if est := (info.Size() + int64(effChunk) - 1) / int64(effChunk); est > MaxChunks {
+		return rep, nil, fmt.Errorf("块数约 %d 超过上限 %d（文件 %d 字节，当前块长 %d）：把 --chunk 调到 %d 以上",
+			est, MaxChunks, info.Size(), effChunk, SuggestChunk(info.Size()))
 	}
 
 	chunks, err := Analyze(f, effChunk)
