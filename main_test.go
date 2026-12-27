@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -206,5 +207,32 @@ func TestWidthGuard(t *testing.T) {
 	}
 	if code, _, _ := runCLI(t, "--width", "4096", p); code != 0 {
 		t.Fatal("上限值本身应当可用")
+	}
+}
+
+func TestNonRegularFileRejected(t *testing.T) {
+	// /dev/zero 的 Size() 是 0，块数预估会放行，读起来又没有 EOF：
+	// 旧版会一直读、内存一直涨，必须直接拒掉。
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("这个系统没有 /dev/zero")
+	}
+	code, out, stderr := runCLI(t, "/dev/zero")
+	if code == 0 {
+		t.Fatalf("设备文件应当被拒绝，实际成功输出 %q", out)
+	}
+	if !strings.Contains(stderr, "不是普通文件") {
+		t.Fatalf("报错要说清不是普通文件，实际：%s", stderr)
+	}
+	// 命名管道同样没有大小、没有 EOF
+	fifo := filepath.Join(t.TempDir(), "p.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("建不了 fifo：%v", err)
+	}
+	if code, _, stderr := runCLI(t, fifo); code == 0 || !strings.Contains(stderr, "不是普通文件") {
+		t.Fatalf("fifo 应当被拒绝，code=%d stderr=%s", code, stderr)
+	}
+	// 普通文件（含空文件）不能受影响
+	if code, _, stderr := runCLI(t, writeTemp(t, "empty.bin", nil)); code != 0 {
+		t.Fatalf("空普通文件应当正常分析，code=%d stderr=%s", code, stderr)
 	}
 }

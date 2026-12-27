@@ -167,18 +167,28 @@ func (r jsonReport) ChunksList() []Chunk {
 
 func analyzeFile(path string, chunkSize int, threshold float64) (jsonReport, []Chunk, error) {
 	var rep jsonReport
-	f, err := os.Open(path)
-	if err != nil {
-		return rep, nil, err
-	}
-	defer f.Close()
-
-	info, err := f.Stat()
+	// 先 stat 再 open：命名管道的 os.Open 会一直阻塞等写端，来不及报错就先挂住了。
+	// 设备、管道、/proc 下的伪文件都报 Size()=0，下面的块数预估会算成 0 块直接放行，
+	// 而真正读起来没有 EOF：entroscope /dev/zero 会一直读、内存一直涨且永不返回。
+	// 这类输入没有"整份文件"可言，直接拒掉，让用户先拷成普通文件。
+	info, err := os.Stat(path)
 	if err != nil {
 		return rep, nil, err
 	}
 	if info.IsDir() {
 		return rep, nil, fmt.Errorf("是目录，不是文件")
+	}
+	if !info.Mode().IsRegular() {
+		return rep, nil, fmt.Errorf("不是普通文件（设备、管道或伪文件），体积未知也没有结尾：先把它拷成普通文件，例如 dd if=%s of=/tmp/part.bin bs=64k count=16384", path)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return rep, nil, err
+	}
+	defer f.Close()
+	if info, err = f.Stat(); err != nil {
+		return rep, nil, err
 	}
 
 	// 小文件用固定块只能得到 1 个字符，看不出任何结构。这里把块调小到

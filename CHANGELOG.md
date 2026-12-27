@@ -1,5 +1,11 @@
 # 变更记录
 
+## 1.0.3
+- **设备/管道/伪文件会把进程读死（低危，资源耗尽）**：块数上限是按 `Stat().Size()` 预估的，而 `/dev/zero`、命名管道、`/proc` 下的伪文件大小都是 0，预估成 0 块直接放行；真正读起来又没有 EOF。实测 `entroscope /dev/zero` 永不返回，3 秒内常驻内存从 34 MB 涨到 50 MB，一直涨下去直到 OOM；`/proc/<pid>/status` 这类伪文件同理。
+  现在两层拦：`analyzeFile` 先 `stat` 再 `open`，`Mode().IsRegular()` 为假直接拒绝并给出 `dd` 拷贝示例（先 stat 是必须的——命名管道的 `open` 会阻塞等写端，先 open 会连报错都来不及就挂住）；`Analyze` 内部再兜一层块数上限，任何「读不到头」的输入都会在 200 万块处报错退出，而不是一直 append。
+- 新增两个用例：`TestNonRegularFileRejected`（`/dev/zero` 和 fifo 必拒、空普通文件不受影响）、`TestAnalyzeStopsOnEndlessReader`（无限 reader 必须在块数上限处返回错误，不能一直读）。
+- 不影响的路径：普通文件（含 0 字节空文件）行为不变，`--width`/`--chunk` 上限、颜色与图例输出均未改动。
+
 ## 1.0.2
 - **`--chunk 1` 这类参数会把进程撑爆（低危，资源耗尽）**：`Analyze` 按块长分配缓冲、每块再 append 一个 `Chunk`（约 40 B 结构体），块数完全由用户给的 `--chunk` 决定。实测 50 MB 文件配 `--chunk 1`、内存上限 900 MB，直接 `fatal error: out of memory` 退出，脚本里调用就是一次硬失败。
   现在两道闸：单块上限 `MaxChunkSize = 64 MiB`（超了按用法错误退出）；块数按文件大小预估，超过 `MaxChunks = 200 万` 就拒绝分析，并直接给出可用建议值——`50 MB + --chunk 1` 现在的提示是「块数约 52428800 超过上限 2000000（文件 52428800 字节，当前块长 1）：把 --chunk 调到 27 以上」。`Analyze` 自身也挡住超限块长，绕过 CLI 直接调用同样安全。

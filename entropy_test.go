@@ -210,3 +210,32 @@ func TestAllUndecided(t *testing.T) {
 		t.Fatalf("未判定字节应为 8，得到 %d", st.UndecidedBytes)
 	}
 }
+
+// 读不到头的输入（设备/管道/伪文件）没有 EOF，块数预估又是 0，必须靠内部兜底拦住，
+// 否则 Analyze 会一直 append 到 OOM。
+func TestAnalyzeStopsOnEndlessReader(t *testing.T) {
+	old := maxChunks
+	maxChunks = 16
+	defer func() { maxChunks = old }()
+
+	out, err := Analyze(zeroReader{}, 128)
+	if err == nil {
+		t.Fatalf("无限输入必须报错，实际读了 %d 块还没停", len(out))
+	}
+	if !strings.Contains(err.Error(), "超过上限") {
+		t.Fatalf("报错要说清是块数上限，实际：%v", err)
+	}
+	if len(out) > maxChunks {
+		t.Fatalf("应该在 %d 块处停下，实际 %d 块", maxChunks, len(out))
+	}
+}
+
+// zeroReader 永远只返回 0，没有 EOF——模拟 /dev/zero、命名管道。
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 0
+	}
+	return len(p), nil
+}

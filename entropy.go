@@ -60,6 +60,13 @@ func maxEntropy(n int) float64 {
 	return math.Log2(float64(limit))
 }
 
+// maxChunks 是 Analyze 内部的块数兜底上限。CLI 会用文件大小预估块数提前拒绝，
+// 但那招对「读不到头的输入」无效：/dev/zero、命名管道、/proc 下的伪文件
+// Stat().Size() 都是 0，预估出 0 块直接放行，于是循环永远读下去、内存一直涨
+// （实测 entroscope /dev/zero 3 秒从 34 MB 涨到 50 MB，且永不返回）。
+// 这里再兜一层，测试里会把它临时调小来验证。
+var maxChunks = MaxChunks
+
 // Analyze 把 r 按 chunkSize 切开，逐块算香农熵。
 // 最后一块可能不足 chunkSize，长度按实际字节数记录——不能按 0 补齐，
 // 否则文件尾部会被误判成"有序数据"。
@@ -76,6 +83,9 @@ func Analyze(r io.Reader, chunkSize int) ([]Chunk, error) {
 	for {
 		n, err := io.ReadFull(r, buf)
 		if n > 0 {
+			if len(out) >= maxChunks {
+				return out, fmt.Errorf("已读 %d 块，超过上限 %d 块：输入可能不是普通文件（设备、管道、/proc 伪文件都不显示大小，会一直读下去），先拷成普通文件再分析，或用 --chunk 调大块长", len(out), maxChunks)
+			}
 			h := Shannon(buf[:n])
 			ratio := 0.0
 			if m := maxEntropy(n); m > 0 {
