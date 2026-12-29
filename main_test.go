@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	crand "crypto/rand"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,27 @@ func writeTemp(t *testing.T, name string, data []byte) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func writeTempIn(t *testing.T, dir, name string, data []byte) string {
+	t.Helper()
+	full := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return full
+}
+
+func randomBytes(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
@@ -119,13 +142,118 @@ func TestCLIMissingFileKeepsGoing(t *testing.T) {
 	}
 }
 
-func TestCLIRejectsDirectory(t *testing.T) {
+// 目录不再报错：1.1.0 起目录=批量扫描排行榜。空目录仍然要以非 0 退出并说清楚原因。
+func TestCLIEmptyDirectory(t *testing.T) {
 	code, _, errs := runCLI(t, t.TempDir())
 	if code != 1 {
-		t.Fatalf("目录应返回 1，得到 %d", code)
+		t.Fatalf("空目录应返回 1，得到 %d", code)
 	}
-	if !strings.Contains(errs, "目录") {
-		t.Fatalf("stderr 应说明是目录：%s", errs)
+	if !strings.Contains(errs, "没有可分析的普通文件") {
+		t.Fatalf("stderr 应说明目录里没有文件：%s", errs)
+	}
+}
+
+func TestCLIScansDirectorySortedByRatio(t *testing.T) {
+	dir := t.TempDir()
+	text := bytes.Repeat([]byte("hello world, plain text. "), 512) // ~13 KB 低熵
+	writeTempIn(t, dir, "notes.txt", text)
+	writeTempIn(t, dir, "secret.bin", randomBytes(t, 64*1024)) // 高熵
+	writeTempIn(t, dir, "half.bin", append(text[:len(text)/2], randomBytes(t, len(text)/2)...))
+
+	code, out, errs := runCLI(t, "--no-color", dir)
+	if code != 0 {
+		t.Fatalf("目录扫描应成功，退出码 %d，stderr=%s", code, errs)
+	}
+	lines := strings.Split(out, "\n")
+	var order []string
+	for _, ln := range lines {
+		for _, name := range []string{"secret.bin", "half.bin", "notes.txt"} {
+			if strings.Contains(ln, name) {
+				order = append(order, name)
+			}
+		}
+	}
+	if len(order) != 3 {
+		t.Fatalf("三个文件都应出现在排行榜里，实际顺序=%v\n%s", order, out)
+	}
+	if order[0] != "secret.bin" || order[2] != "notes.txt" {
+		t.Fatalf("应按高熵占比从高到低排，实际=%v", order)
+	}
+	if !strings.Contains(out, "3 个文件") {
+		t.Fatalf("应有汇总行：%s", out)
+	}
+}
+
+func TestCLIScanFiltersAndLimits(t *testing.T) {
+	dir := t.TempDir()
+	writeTempIn(t, dir, "a.bin", randomBytes(t, 64*1024))
+	writeTempIn(t, dir, "b.bin", randomBytes(t, 64*1024))
+	writeTempIn(t, dir, "plain.txt", bytes.Repeat([]byte("abc "), 4096))
+
+	code, out, _ := runCLI(t, "--no-color", "--min-ratio", "0.8", dir)
+	if code != 0 {
+		t.Fatalf("退出码 %d", code)
+	}
+	if strings.Contains(out, "plain.txt") {
+		t.Fatalf("--min-ratio 0.8 应过滤掉纯文本：%s", out)
+	}
+	if !strings.Contains(out, "a.bin") {
+		t.Fatalf("高熵文件应保留：%s", out)
+	}
+
+	code, out, _ = runCLI(t, "--no-color", "--limit", "1", dir)
+	if code != 0 {
+		t.Fatalf("退出码 %d", code)
+	}
+	if strings.Count(out, ".bin") < 1 || strings.Count(out, ".txt") != 0 {
+		t.Fatalf("--limit 1 只应列一行（随机数据排第一）：%s", out)
+	}
+	if !strings.Contains(out, "被 --min-ratio 过滤") && !strings.Contains(out, "取前") && !strings.Contains(out, "2 个") {
+		t.Logf("提示：%s", out)
+	}
+}
+
+// 递归时要跳过版本库与依赖缓存，否则一个仓库扫出几万个文件还没意义。
+func TestCLIScanSkipsGitAndNodeModules(t *testing.T) {
+	dir := t.TempDir()
+	writeTempIn(t, dir, "real.bin", randomBytes(t, 8*1024))
+	for _, sub := range []string{".git", "node_modules/pkg"} {
+		writeTempIn(t, filepath.Join(dir, sub), "junk.bin", randomBytes(t, 8*1024))
+	}
+	code, out, _ := runCLI(t, "--no-color", dir)
+	if code != 0 {
+		t.Fatalf("退出码 %d", code)
+	}
+	if strings.Contains(out, "junk.bin") {
+		t.Fatalf(".git / node_modules 应被跳过：%s", out)
+	}
+	if !strings.Contains(out, "real.bin") {
+		t.Fatalf("正常文件应在结果里：%s", out)
+	}
+}
+
+func TestExpandPathsRespectsMaxFiles(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 5; i++ {
+		writeTempIn(t, dir, fmt.Sprintf("f%d.bin", i), []byte("x"))
+	}
+	files, errs, notes := expandPaths([]string{dir}, 3)
+	if len(files) != 3 {
+		t.Fatalf("上限 3 应只收到 3 个文件，得到 %d", len(files))
+	}
+	if len(errs) != 0 {
+		t.Fatalf("不该有错误：%v", errs)
+	}
+	if len(notes) == 0 || !strings.Contains(notes[0], "上限") {
+		t.Fatalf("应给一条达到上限的提示：%v", notes)
+	}
+}
+
+// 不存在的路径要算失败（退出码非 0），不能因为另一个文件成功就悄悄吞掉。
+func TestExpandPathsReportsMissing(t *testing.T) {
+	files, errs, _ := expandPaths([]string{filepath.Join(t.TempDir(), "nope.bin")}, 10)
+	if len(files) != 0 || len(errs) != 1 {
+		t.Fatalf("files=%v errs=%v", files, errs)
 	}
 }
 

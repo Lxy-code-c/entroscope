@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 )
 
 const usage = `entroscope —— 把文件画成"熵条码"
@@ -21,12 +20,17 @@ const usage = `entroscope —— 把文件画成"熵条码"
   -c, --chunk N      每块字节数，默认 4096
   -t, --threshold F  高熵判定阈值（0..8），默认 7.2
   -n, --top N        最多列出几段高熵区间，默认 3（0 = 全部）
+      --min-ratio F  批量扫描时只显示高熵占比 ≥ F 的文件（0..1），默认 0
+      --limit N      批量扫描时最多列几行，默认 0 = 全部
+      --max-files N  批量扫描时最多读几个文件，默认 20000
       --no-color     关闭颜色（重定向到文件时会自动关闭）
       --json         输出 JSON，便于脚本处理
   -h, --help         显示这段帮助
 
 例子:
   entroscope disk.img
+  entroscope ~/Downloads          # 目录 → 排行榜：哪个文件最"不像正常文件"
+  entroscope --min-ratio 0.8 ~/Downloads --limit 20
   entroscope --chunk 65536 --width 100 photo.jpg backup.zip
   entroscope --json app.bin | jq '.regions[]'
 
@@ -79,6 +83,9 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	fs.Float64Var(threshold, "threshold", 7.2, "高熵阈值")
 	top := fs.Int("n", 3, "列出几段高熵区间")
 	fs.IntVar(top, "top", 3, "列出几段高熵区间")
+	minRatio := fs.Float64("min-ratio", 0, "只显示高熵占比不低于该值的文件")
+	limit := fs.Int("limit", 0, "批量扫描最多列几行")
+	maxFiles := fs.Int("max-files", MaxScanFiles, "批量扫描最多读几个文件")
 	noColor := fs.Bool("no-color", false, "关闭颜色")
 	asJSON := fs.Bool("json", false, "输出 JSON")
 	help := fs.Bool("h", false, "帮助")
@@ -116,12 +123,46 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if *minRatio < 0 || *minRatio > 1 {
+		fmt.Fprintln(stderr, "entroscope: --min-ratio 应在 0..1 之间（0.8 表示 80%）")
+		return 2
+	}
+	if *limit < 0 {
+		fmt.Fprintln(stderr, "entroscope: --limit 不能为负")
+		return 2
+	}
+	if *maxFiles <= 0 {
+		fmt.Fprintln(stderr, "entroscope: --max-files 必须大于 0")
+		return 2
+	}
+
 	opts := Options{Width: *width, Threshold: *threshold, TopN: *top, Color: !*noColor}
 	color := !*noColor && isTerminal(os.Stdout)
 
-	reports := make([]jsonReport, 0, fs.NArg())
-	failed := false
-	for _, path := range fs.Args() {
+	// 目录一律展开成文件列表：给一个目录就是想"把这里面的都过一遍"。
+	targets, expandErrs, notes := expandPaths(fs.Args(), *maxFiles)
+	for _, e := range expandErrs {
+		fmt.Fprintf(stderr, "%v\n", e)
+	}
+	for _, n := range notes {
+		fmt.Fprintf(stderr, "entroscope: %s\n", n)
+	}
+	if len(targets) == 0 {
+		// 目录存在但里面一个普通文件都没有，和"给了不存在的路径"是两回事，分开说。
+		if len(expandErrs) == 0 {
+			fmt.Fprintln(stderr, "entroscope: 目录里没有可分析的普通文件")
+		}
+		return 1
+	}
+	// 多个文件（或给了目录）就切排行榜：几十条条码刷屏没人看得下去。
+	batch := len(targets) > 1 || len(fs.Args()) != len(targets) || isDirArg(fs.Args())
+
+	reports := make([]jsonReport, 0, len(targets))
+	// 路径不存在、权限不足这类展开阶段的失败同样要让退出码非 0，脚本才拦得住。
+	failed := len(expandErrs) > 0
+	rows := make([]scanRow, 0, len(targets))
+	skipped := 0
+	for _, path := range targets {
 		rep, chunks, err := analyzeFile(path, *chunk, *threshold)
 		if err != nil {
 			failed = true
@@ -136,11 +177,28 @@ func run(argv []string, stdout, stderr io.Writer) int {
 			reports = append(reports, rep)
 			continue
 		}
-		_ = chunks
-		if fs.NArg() > 1 {
-			fmt.Fprintf(stdout, "── %s ──\n", filepath.Base(path))
+		if batch {
+			if rep.HighRatio < *minRatio {
+				skipped++
+				continue
+			}
+			rows = append(rows, scanRow{
+				Path: trimPath(path), Bytes: rep.Bytes, Container: rep.Container,
+				HighRatio: rep.HighRatio, Mean: rep.Mean,
+			})
+			continue
 		}
+		_ = chunks
 		Render(stdout, path, rep.Container, rep.ChunksList(), opts, color)
+	}
+	if batch && !*asJSON {
+		sortRows(rows)
+		trimmed := 0
+		if *limit > 0 && len(rows) > *limit {
+			trimmed = len(rows) - *limit
+			rows = rows[:*limit]
+		}
+		renderTable(stdout, rows, skipped, trimmed, color)
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -163,6 +221,16 @@ func (r jsonReport) ChunksList() []Chunk {
 		out = append(out, Chunk{Offset: c.Offset, Length: c.Length, Entropy: c.Entropy, Ratio: c.Ratio})
 	}
 	return out
+}
+
+// isDirArg 判断参数里有没有目录：有目录就一定要用排行榜，哪怕展开后只有一个文件。
+func isDirArg(args []string) bool {
+	for _, a := range args {
+		if info, err := os.Stat(a); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func analyzeFile(path string, chunkSize int, threshold float64) (jsonReport, []Chunk, error) {
