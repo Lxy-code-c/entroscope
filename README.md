@@ -76,6 +76,7 @@ entroscope --json app.bin | jq '.regions'   # 机读
 | `-n, --top N` | 最多列出几段高熵区间，0 = 全部 | 3 |
 | `--no-color` | 关闭颜色 | 自动判断 |
 | `--json` | 输出 JSON | 关 |
+| `-V, --version` | 显示版本号 | — |
 
 ## 怎么读输出
 

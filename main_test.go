@@ -59,6 +59,18 @@ func TestCLIHelp(t *testing.T) {
 	}
 }
 
+func TestCLIVersionFlag(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"-V"}} {
+		code, out, _ := runCLI(t, args...)
+		if code != 0 {
+			t.Fatalf("%s 应返回 0，得到 %d", args, code)
+		}
+		if !strings.Contains(out, "entroscope "+Version) {
+			t.Fatalf("%s 输出未包含版本号：%q", args, out)
+		}
+	}
+}
+
 func TestCLINoArgsExitsUsageError(t *testing.T) {
 	if code, _, _ := runCLI(t); code != 2 {
 		t.Fatalf("无参数应返回 2，得到 %d", code)

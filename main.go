@@ -25,6 +25,7 @@ const usage = `entroscope —— 把文件画成"熵条码"
       --max-files N  批量扫描时最多读几个文件，默认 20000
       --no-color     关闭颜色（重定向到文件时会自动关闭）
       --json         输出 JSON，便于脚本处理
+  -V, --version  显示版本号
   -h, --help         显示这段帮助
 
 例子:
@@ -39,6 +40,9 @@ const usage = `entroscope —— 把文件画成"熵条码"
   图片/视频；越靠左（蓝/·）说明重复度高，通常是文本、代码或零填充。
   整文件都是红色但开头写着 ZIP，说明它本来就是个压缩包，不是藏了东西。
 `
+
+// Version 是本命令行工具的发布版本号，Makefile 与 Release 都对齐这里。
+const Version = "1.1.1"
 
 type jsonChunk struct {
 	Offset  int64   `json:"offset"`
@@ -88,11 +92,17 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	maxFiles := fs.Int("max-files", MaxScanFiles, "批量扫描最多读几个文件")
 	noColor := fs.Bool("no-color", false, "关闭颜色")
 	asJSON := fs.Bool("json", false, "输出 JSON")
+	version := fs.Bool("V", false, "显示版本号")
+	fs.BoolVar(version, "version", false, "显示版本号")
 	help := fs.Bool("h", false, "帮助")
 	fs.BoolVar(help, "help", false, "帮助")
 
 	if err := fs.Parse(argv); err != nil {
 		return 2
+	}
+	if *version {
+		fmt.Fprintf(stdout, "entroscope %s\n", Version)
+		return 0
 	}
 	if *help || fs.NArg() == 0 {
 		fmt.Fprint(stdout, usage)
